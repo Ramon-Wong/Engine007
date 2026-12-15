@@ -8,12 +8,27 @@
 
 /* ---------- xml helpers ---------- */
 
+static int is_element(xmlNode *n, const char *name) {
+	return n->type == XML_ELEMENT_NODE && xmlStrEqual(n->name, (const xmlChar *)name);
+}
+
+
 static xmlNode *child(xmlNode *parent, const char *name) {
 	for (xmlNode *n = parent->children; n; n = n->next) {
-		if (n->type == XML_ELEMENT_NODE && xmlStrEqual(n->name, (const xmlChar *)name))
+		if (is_element(n, name))
 			return n;
 	}
 	return NULL;
+}
+
+
+static size_t count_children(xmlNode *parent, const char *name) {
+	size_t count = 0;
+	for (xmlNode *n = parent->children; n; n = n->next) {
+		if (is_element(n, name))
+			count++;
+	}
+	return count;
 }
 
 
@@ -46,14 +61,15 @@ static int attr_string(xmlNode *node, const char *name, char *out, size_t size) 
 	if (!val)
 		return 0;
 
-	if (strlen((const char *)val) >= size) {
-		fprintf(stderr, "scene: <%s %s=\"...\"> is too long, keeping default\n",
+	size_t len = strlen((const char *)val);
+	if (len >= size) {
+		fprintf(stderr, "scene: <%s %s=\"...\"> is too long, ignoring\n",
 		        (const char *)node->name, name);
 		xmlFree(val);
 		return 0;
 	}
 
-	memcpy(out, val, strlen((const char *)val) + 1);
+	memcpy(out, val, len + 1);
 	xmlFree(val);
 	return 1;
 }
@@ -83,6 +99,7 @@ static void camera_defaults(Camera *cam) {
 
 
 static void object_defaults(SceneObject *obj) {
+	obj->shader = 0;
 	glm_vec3_zero(obj->position);
 	glm_vec3_one(obj->scale);
 	glm_vec3_zero(obj->spin_rate);
@@ -109,13 +126,86 @@ static void parse_camera(xmlNode *node, Camera *cam) {
 }
 
 
+/* Builds every <shader> under <shaders>. Entries that are incomplete or fail to
+ * compile are skipped with a warning; the caller checks shader_count afterwards. */
+static void parse_shaders(xmlNode *root, Scene *scene) {
+	xmlNode *group = child(root, "shaders");
+	if (!group) {
+		fprintf(stderr, "scene: no <shaders> element\n");
+		return;
+	}
+
+	size_t cap = count_children(group, "shader");
+	if (cap == 0)
+		return;
+
+	scene->shaders = calloc(cap, sizeof(ShaderEntry));
+	if (!scene->shaders) {
+		fprintf(stderr, "scene: out of memory\n");
+		return;
+	}
+
+	for (xmlNode *n = group->children; n; n = n->next) {
+		if (!is_element(n, "shader"))
+			continue;
+
+		ShaderEntry *e = &scene->shaders[scene->shader_count];
+		char vs_rel[PATH_MAX], fs_rel[PATH_MAX], vs[PATH_MAX], fs[PATH_MAX];
+
+		if (!attr_string(n, "name",     e->name, sizeof(e->name)) ||
+		    !attr_string(n, "vertex",   vs_rel,  sizeof(vs_rel))  ||
+		    !attr_string(n, "fragment", fs_rel,  sizeof(fs_rel))) {
+			fprintf(stderr, "scene: <shader> needs name, vertex and fragment attributes, skipping\n");
+			continue;
+		}
+
+		if (!asset_path(vs_rel, vs, sizeof(vs)) || !asset_path(fs_rel, fs, sizeof(fs))) {
+			fprintf(stderr, "scene: failed to resolve paths for shader \"%s\", skipping\n", e->name);
+			continue;
+		}
+
+		GLuint prog = shader_create_program(vs, fs);
+		if (!prog) {
+			fprintf(stderr, "scene: shader \"%s\" failed to build, skipping\n", e->name);
+			continue;
+		}
+
+		e->program   = prog;
+		e->loc_model = glGetUniformLocation(prog, "uModel");
+		e->loc_view  = glGetUniformLocation(prog, "uView");
+		e->loc_proj  = glGetUniformLocation(prog, "uProj");
+		scene->shader_count++;
+	}
+}
+
+
+/* Resolves an object's shader="name" attribute to an index. Falls back to the
+ * first shader with a warning if it is missing or unknown. */
+static size_t parse_object_shader(xmlNode *node, const Scene *scene) {
+	char name[sizeof(((ShaderEntry *)0)->name)];
+
+	if (!attr_string(node, "shader", name, sizeof(name))) {
+		if (scene->shader_count > 1)
+			fprintf(stderr, "scene: <object> has no shader attribute, using \"%s\"\n",
+			        scene->shaders[0].name);
+		return 0;
+	}
+
+	for (size_t i = 0; i < scene->shader_count; i++) {
+		if (strcmp(scene->shaders[i].name, name) == 0)
+			return i;
+	}
+
+	fprintf(stderr, "scene: unknown shader \"%s\", using \"%s\"\n", name, scene->shaders[0].name);
+	return 0;
+}
+
+
 int scene_load(const char *path, Scene *scene) {
 	LIBXML_TEST_VERSION
 
 	*scene = (Scene){0};
 	camera_defaults(&scene->camera);
-	snprintf(scene->vertex_shader,   sizeof(scene->vertex_shader),   "shaders/vCube.glsl");
-	snprintf(scene->fragment_shader, sizeof(scene->fragment_shader), "shaders/fCube.glsl");
 
 	xmlDoc *doc = xmlReadFile(path, NULL, XML_PARSE_NOBLANKS | XML_PARSE_NONET);
 	if (!doc) {
@@ -130,38 +220,35 @@ int scene_load(const char *path, Scene *scene) {
 		return 0;
 	}
 
+	/* shaders first: objects refer to them by name */
+	parse_shaders(root, scene);
+	if (scene->shader_count == 0) {
+		fprintf(stderr, "scene: no usable shaders, cannot render\n");
+		scene_destroy(scene);
+		xmlFreeDoc(doc);
+		return 0;
+	}
+
 	xmlNode *cam_node = child(root, "camera");
 	if (cam_node)
 		parse_camera(cam_node, &scene->camera);
 	else
 		fprintf(stderr, "scene: no <camera>, using defaults\n");
 
-	xmlNode *shader_node = child(root, "shader");
-	if (shader_node) {
-		attr_string(shader_node, "vertex",   scene->vertex_shader,   sizeof(scene->vertex_shader));
-		attr_string(shader_node, "fragment", scene->fragment_shader, sizeof(scene->fragment_shader));
-	} else {
-		fprintf(stderr, "scene: no <shader>, using default shader paths\n");
-	}
-
 	/* count objects so we can allocate once */
-	size_t cap = 0;
-	for (xmlNode *n = root->children; n; n = n->next) {
-		if (n->type == XML_ELEMENT_NODE && xmlStrEqual(n->name, (const xmlChar *)"object"))
-			cap++;
-	}
-
+	size_t cap = count_children(root, "object");
 	if (cap > 0) {
 		scene->objects = calloc(cap, sizeof(SceneObject));
 		if (!scene->objects) {
 			fprintf(stderr, "scene: out of memory\n");
+			scene_destroy(scene);
 			xmlFreeDoc(doc);
 			return 0;
 		}
 	}
 
 	for (xmlNode *n = root->children; n; n = n->next) {
-		if (n->type != XML_ELEMENT_NODE || !xmlStrEqual(n->name, (const xmlChar *)"object"))
+		if (!is_element(n, "object"))
 			continue;
 
 		xmlChar *type = xmlGetProp(n, (const xmlChar *)"type");
@@ -175,6 +262,7 @@ int scene_load(const char *path, Scene *scene) {
 
 		SceneObject *obj = &scene->objects[scene->object_count];
 		object_defaults(obj);
+		obj->shader = parse_object_shader(n, scene);
 		child_vec3(n, "position", obj->position);
 		child_vec3(n, "scale",    obj->scale);
 		child_vec3(n, "spin",     obj->spin_rate);   /* deg/sec */
@@ -184,8 +272,9 @@ int scene_load(const char *path, Scene *scene) {
 	}
 
 	xmlFreeDoc(doc);
-	printf("scene: loaded %s (%zu object%s)\n", path, scene->object_count,
-	       scene->object_count == 1 ? "" : "s");
+	printf("scene: loaded %s (%zu shader%s, %zu object%s)\n", path,
+	       scene->shader_count, scene->shader_count == 1 ? "" : "s",
+	       scene->object_count, scene->object_count == 1 ? "" : "s");
 	return 1;
 }
 
@@ -194,6 +283,11 @@ void scene_destroy(Scene *scene) {
 	for (size_t i = 0; i < scene->object_count; i++)
 		mesh_destroy(&scene->objects[i].mesh);
 	free(scene->objects);
+
+	for (size_t i = 0; i < scene->shader_count; i++)
+		glDeleteProgram(scene->shaders[i].program);
+	free(scene->shaders);
+
 	*scene = (Scene){0};
 }
 
@@ -210,6 +304,33 @@ void scene_update(Scene *scene, float dt) {
 		SceneObject *o = &scene->objects[i];
 		for (int a = 0; a < 3; a++)
 			o->angle[a] = fmodf(o->angle[a] + o->spin_rate[a] * dt, 360.0f);
+	}
+}
+
+
+void scene_draw(Scene *scene, float aspect) {
+	mat4 view, proj;
+	camera_view(&scene->camera, view);
+	camera_projection(&scene->camera, aspect, proj);
+
+	size_t bound = (size_t)-1;   /* no shader bound yet */
+
+	for (size_t i = 0; i < scene->object_count; i++) {
+		SceneObject *o = &scene->objects[i];
+		ShaderEntry *sh = &scene->shaders[o->shader];
+
+		/* view/proj are per-program uniforms: upload only when the shader changes */
+		if (o->shader != bound) {
+			glUseProgram(sh->program);
+			glUniformMatrix4fv(sh->loc_view, 1, GL_FALSE, (const float *)view);
+			glUniformMatrix4fv(sh->loc_proj, 1, GL_FALSE, (const float *)proj);
+			bound = o->shader;
+		}
+
+		mat4 model;
+		object_model(o, model);
+		glUniformMatrix4fv(sh->loc_model, 1, GL_FALSE, (const float *)model);
+		mesh_draw(&o->mesh);
 	}
 }
 

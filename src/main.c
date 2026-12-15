@@ -94,31 +94,6 @@ int main(void) {
 		return -1;
 	}
 
-	/* shader program, using the paths named in the scene */
-	char vs_path[PATH_MAX], fs_path[PATH_MAX];
-	if (!asset_path(scene.vertex_shader, vs_path, sizeof(vs_path)) ||
-		!asset_path(scene.fragment_shader, fs_path, sizeof(fs_path))) {
-		fprintf(stderr, "Failed to resolve shader paths\n");
-		scene_destroy(&scene);
-		scene_shutdown();
-		glfwDestroyWindow(window);
-		glfwTerminate();
-		return -1;
-	}
-
-	GLuint program = shader_create_program(vs_path, fs_path);
-	if (!program) {
-		scene_destroy(&scene);
-		scene_shutdown();
-		glfwDestroyWindow(window);
-		glfwTerminate();
-		return -1;
-	}
-
-	GLint loc_model = glGetUniformLocation(program, "uModel");
-	GLint loc_view  = glGetUniformLocation(program, "uView");
-	GLint loc_proj  = glGetUniformLocation(program, "uProj");
-
 	double last_time = glfwGetTime();
 
 	while (!glfwWindowShouldClose(window)) {
@@ -131,27 +106,14 @@ int main(void) {
 
 		scene_update(&scene, dt);
 
-		/* view + projection (projection recomputed so aspect follows window resizes) */
+		/* aspect recomputed every frame so it follows window resizes */
 		glfwGetFramebufferSize(window, &fb_w, &fb_h);
 		float aspect = (fb_h > 0) ? (float)fb_w / (float)fb_h : 1.0f;
-
-		mat4 view, proj;
-		camera_view(&scene.camera, view);
-		camera_projection(&scene.camera, aspect, proj);
 
 		glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-		glUseProgram(program);
-		glUniformMatrix4fv(loc_view, 1, GL_FALSE, (const float *)view);
-		glUniformMatrix4fv(loc_proj, 1, GL_FALSE, (const float *)proj);
-
-		for (size_t i = 0; i < scene.object_count; i++) {
-			mat4 model;
-			object_model(&scene.objects[i], model);
-			glUniformMatrix4fv(loc_model, 1, GL_FALSE, (const float *)model);
-			mesh_draw(&scene.objects[i].mesh);
-		}
+		scene_draw(&scene, aspect);
 
 		glfwSwapBuffers(window);
 		glfwPollEvents();
@@ -159,7 +121,6 @@ int main(void) {
 
 	scene_destroy(&scene);
 	scene_shutdown();
-	glDeleteProgram(program);
 
 	glfwDestroyWindow(window);
 	glfwTerminate();
