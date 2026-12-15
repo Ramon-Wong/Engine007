@@ -1,5 +1,9 @@
 #include "functions.h"
 
+#include <unistd.h>
+#include <limits.h>
+#include <string.h>
+
 
 char *read_file(const char *path) {
 	FILE *f = fopen(path, "rb");
@@ -97,4 +101,36 @@ GLuint shader_create_program(const char *vs_path, const char *fs_path) {
 		return 0;
 	}
 	return prog;
+}
+
+
+
+int get_executable_dir(char *out, size_t size) {
+	char buf[PATH_MAX];
+	ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+	if(n <= 0)
+		return 0;
+	buf[n] = '\0';
+
+	char *slash = strrchr(buf, '/');
+	if(!slash)
+		return 0;
+	*slash = '\0';
+
+	size_t len = strlen(buf);
+	if(len + 1 > size)
+		return 0;
+
+	memcpy(out, buf, len + 1);
+	return 1;
+}
+
+
+int asset_path(const char *relative, char *out, size_t size) {
+	char dir[PATH_MAX];
+	if(!get_executable_dir(dir, sizeof(dir)))
+		return 0;
+
+	int n = snprintf(out, size, "%s/%s", dir, relative);
+	return (n >= 0 && (size_t)n < size);
 }

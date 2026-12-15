@@ -1,4 +1,5 @@
 #include "functions.h"
+#include <limits.h>
 
 
 /* ---------- helpers ---------- */
@@ -11,23 +12,6 @@ static void glfw_error_callback(int code, const char *desc) {
 static void framebuffer_size_callback(GLFWwindow *window, int width, int height) {
 	(void)window;
 	glViewport(0, 0, width, height);
-}
-
-static GLuint compile_shader(GLenum type, const char *src) {
-	GLuint shader = glCreateShader(type);
-	glShaderSource(shader, 1, &src, NULL);
-	glCompileShader(shader);
-
-	GLint ok = 0;
-	glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
-	if (!ok) {
-		char log[1024];
-		glGetShaderInfoLog(shader, sizeof(log), NULL, log);
-		fprintf(stderr, "Shader compile error:\n%s\n", log);
-		glDeleteShader(shader);
-		return 0;
-	}
-	return shader;
 }
 
 
@@ -92,9 +76,40 @@ int main(void) {
 	glfwGetFramebufferSize(window, &fb_w, &fb_h);
 	glViewport(0, 0, fb_w, fb_h);
 
-	/* shader program */
-	GLuint program = shader_create_program("shaders/cube.vert", "shaders/cube.frag");
+	/* assets are resolved relative to the executable's directory */
+	char scene_path[PATH_MAX];
+	if (!asset_path("scene.xml", scene_path, sizeof(scene_path))) {
+		fprintf(stderr, "Failed to resolve scene path\n");
+		glfwDestroyWindow(window);
+		glfwTerminate();
+		return -1;
+	}
+
+	/* scene (camera, shader paths, objects) from XML */
+	Scene scene;
+	if (!scene_load(scene_path, &scene)) {
+		scene_shutdown();
+		glfwDestroyWindow(window);
+		glfwTerminate();
+		return -1;
+	}
+
+	/* shader program, using the paths named in the scene */
+	char vs_path[PATH_MAX], fs_path[PATH_MAX];
+	if (!asset_path(scene.vertex_shader, vs_path, sizeof(vs_path)) ||
+		!asset_path(scene.fragment_shader, fs_path, sizeof(fs_path))) {
+		fprintf(stderr, "Failed to resolve shader paths\n");
+		scene_destroy(&scene);
+		scene_shutdown();
+		glfwDestroyWindow(window);
+		glfwTerminate();
+		return -1;
+	}
+
+	GLuint program = shader_create_program(vs_path, fs_path);
 	if (!program) {
+		scene_destroy(&scene);
+		scene_shutdown();
 		glfwDestroyWindow(window);
 		glfwTerminate();
 		return -1;
@@ -104,68 +119,46 @@ int main(void) {
 	GLint loc_view  = glGetUniformLocation(program, "uView");
 	GLint loc_proj  = glGetUniformLocation(program, "uProj");
 
-	/* cube buffers */
-	GLuint vao, vbo, ebo;
-	glGenVertexArrays(1, &vao);
-	glGenBuffers(1, &vbo);
-	glGenBuffers(1, &ebo);
-
-	glBindVertexArray(vao);
-
-	glBindBuffer(GL_ARRAY_BUFFER, vbo);
-	glBufferData(GL_ARRAY_BUFFER, sizeof(cube_vertices), cube_vertices, GL_STATIC_DRAW);
-
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
-	glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(cube_indices), cube_indices, GL_STATIC_DRAW);
-
-	GLsizei stride = 6 * sizeof(float);
-	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (void *)0);
-	glEnableVertexAttribArray(0);
-	glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (void *)(3 * sizeof(float)));
-	glEnableVertexAttribArray(1);
-
-	glBindVertexArray(0);
-	/* camera (constant) */
-	mat4 view;
-	glm_lookat((vec3){0.0f, 0.0f, 3.5f},   /* eye    */
-	           (vec3){0.0f, 0.0f, 0.0f},   /* target */
-	           (vec3){0.0f, 1.0f, 0.0f},   /* up     */
-	           view);
+	double last_time = glfwGetTime();
 
 	while (!glfwWindowShouldClose(window)) {
 		if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
 			glfwSetWindowShouldClose(window, GLFW_TRUE);
 
-		float t = (float)glfwGetTime();
+		double now = glfwGetTime();
+		float dt = (float)(now - last_time);
+		last_time = now;
 
-		/* projection (recomputed so aspect follows window resizes) */
+		scene_update(&scene, dt);
+
+		/* view + projection (projection recomputed so aspect follows window resizes) */
 		glfwGetFramebufferSize(window, &fb_w, &fb_h);
 		float aspect = (fb_h > 0) ? (float)fb_w / (float)fb_h : 1.0f;
-		mat4 proj;
-		glm_perspective(glm_rad(45.0f), aspect, 0.1f, 100.0f, proj);
 
-		/* model: spin around all three axes at different rates */
-		mat4 model;
-		glm_mat4_identity(model);
-		glm_rotate(model, t * 0.9f, (vec3){1.0f, 0.0f, 0.0f});
-		glm_rotate(model, t * 0.6f, (vec3){0.0f, 1.0f, 0.0f});
-		glm_rotate(model, t * 0.4f, (vec3){0.0f, 0.0f, 1.0f});
+		mat4 view, proj;
+		camera_view(&scene.camera, view);
+		camera_projection(&scene.camera, aspect, proj);
 
 		glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
 		glUseProgram(program);
-		glUniformMatrix4fv(loc_model, 1, GL_FALSE, (const float *)model);
-		glUniformMatrix4fv(loc_view,  1, GL_FALSE, (const float *)view);
-		glUniformMatrix4fv(loc_proj,  1, GL_FALSE, (const float *)proj);
+		glUniformMatrix4fv(loc_view, 1, GL_FALSE, (const float *)view);
+		glUniformMatrix4fv(loc_proj, 1, GL_FALSE, (const float *)proj);
 
-		mesh_draw(&cube);
+		for (size_t i = 0; i < scene.object_count; i++) {
+			mat4 model;
+			object_model(&scene.objects[i], model);
+			glUniformMatrix4fv(loc_model, 1, GL_FALSE, (const float *)model);
+			mesh_draw(&scene.objects[i].mesh);
+		}
 
 		glfwSwapBuffers(window);
 		glfwPollEvents();
 	}
 
-	mesh_destroy(&cube);
+	scene_destroy(&scene);
+	scene_shutdown();
 	glDeleteProgram(program);
 
 	glfwDestroyWindow(window);
