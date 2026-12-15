@@ -1,76 +1,5 @@
 #include "functions.h"
 
-/* ---------- shaders ---------- */
-
-static const char *vertex_src =
-	"#version 430 core\n"
-	"layout(location = 0) in vec3 aPos;\n"
-	"layout(location = 1) in vec3 aNormal;\n"
-	"uniform mat4 uModel;\n"
-	"uniform mat4 uView;\n"
-	"uniform mat4 uProj;\n"
-	"out vec3 vNormal;\n"
-	"void main() {\n"
-	"    /* model is rotation-only, so mat3(uModel) is a valid normal matrix */\n"
-	"    vNormal = mat3(uModel) * aNormal;\n"
-	"    gl_Position = uProj * uView * uModel * vec4(aPos, 1.0);\n"
-	"}\n";
-
-static const char *fragment_src =
-	"#version 430 core\n"
-	"in vec3 vNormal;\n"
-	"out vec4 FragColor;\n"
-	"void main() {\n"
-	"    vec3 n = normalize(vNormal);\n"
-	"    vec3 lightDir = normalize(vec3(0.5, 0.8, 0.6));\n"
-	"    float diff = max(dot(n, lightDir), 0.0);\n"
-	"    float light = 0.25 + 0.75 * diff;          /* ambient + diffuse */\n"
-	"    FragColor = vec4(vec3(1.0) * light, 1.0);  /* white material */\n"
-	"}\n";
-
-/* ---------- cube data: 24 vertices (pos + normal), 36 indices ---------- */
-
-static const float cube_vertices[] = {
-	/* +X */
-	 0.5f,-0.5f,-0.5f,  1, 0, 0,
-	 0.5f, 0.5f,-0.5f,  1, 0, 0,
-	 0.5f, 0.5f, 0.5f,  1, 0, 0,
-	 0.5f,-0.5f, 0.5f,  1, 0, 0,
-	/* -X */
-	-0.5f,-0.5f, 0.5f, -1, 0, 0,
-	-0.5f, 0.5f, 0.5f, -1, 0, 0,
-	-0.5f, 0.5f,-0.5f, -1, 0, 0,
-	-0.5f,-0.5f,-0.5f, -1, 0, 0,
-	/* +Y */
-	-0.5f, 0.5f,-0.5f,  0, 1, 0,
-	-0.5f, 0.5f, 0.5f,  0, 1, 0,
-	 0.5f, 0.5f, 0.5f,  0, 1, 0,
-	 0.5f, 0.5f,-0.5f,  0, 1, 0,
-	/* -Y */
-	-0.5f,-0.5f, 0.5f,  0,-1, 0,
-	-0.5f,-0.5f,-0.5f,  0,-1, 0,
-	 0.5f,-0.5f,-0.5f,  0,-1, 0,
-	 0.5f,-0.5f, 0.5f,  0,-1, 0,
-	/* +Z */
-	-0.5f,-0.5f, 0.5f,  0, 0, 1,
-	 0.5f,-0.5f, 0.5f,  0, 0, 1,
-	 0.5f, 0.5f, 0.5f,  0, 0, 1,
-	-0.5f, 0.5f, 0.5f,  0, 0, 1,
-	/* -Z */
-	 0.5f,-0.5f,-0.5f,  0, 0,-1,
-	-0.5f,-0.5f,-0.5f,  0, 0,-1,
-	-0.5f, 0.5f,-0.5f,  0, 0,-1,
-	 0.5f, 0.5f,-0.5f,  0, 0,-1,
-};
-
-static const unsigned int cube_indices[] = {
-	 0, 1, 2,   0, 2, 3,
-	 4, 5, 6,   4, 6, 7,
-	 8, 9,10,   8,10,11,
-	12,13,14,  12,14,15,
-	16,17,18,  16,18,19,
-	20,21,22,  20,22,23,
-};
 
 /* ---------- helpers ---------- */
 
@@ -99,32 +28,6 @@ static GLuint compile_shader(GLenum type, const char *src) {
 		return 0;
 	}
 	return shader;
-}
-
-
-static GLuint create_program(const char *vs_src, const char *fs_src) {
-	GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_src);
-	GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_src);
-	if (!vs || !fs) return 0;
-
-	GLuint prog = glCreateProgram();
-	glAttachShader(prog, vs);
-	glAttachShader(prog, fs);
-	glLinkProgram(prog);
-
-	glDeleteShader(vs);
-	glDeleteShader(fs);
-
-	GLint ok = 0;
-	glGetProgramiv(prog, GL_LINK_STATUS, &ok);
-	if (!ok) {
-		char log[1024];
-		glGetProgramInfoLog(prog, sizeof(log), NULL, log);
-		fprintf(stderr, "Program link error:\n%s\n", log);
-		glDeleteProgram(prog);
-		return 0;
-	}
-	return prog;
 }
 
 
@@ -190,12 +93,13 @@ int main(void) {
 	glViewport(0, 0, fb_w, fb_h);
 
 	/* shader program */
-	GLuint program = create_program(vertex_src, fragment_src);
+	GLuint program = shader_create_program("shaders/cube.vert", "shaders/cube.frag");
 	if (!program) {
 		glfwDestroyWindow(window);
 		glfwTerminate();
 		return -1;
 	}
+
 	GLint loc_model = glGetUniformLocation(program, "uModel");
 	GLint loc_view  = glGetUniformLocation(program, "uView");
 	GLint loc_proj  = glGetUniformLocation(program, "uProj");
@@ -221,7 +125,6 @@ int main(void) {
 	glEnableVertexAttribArray(1);
 
 	glBindVertexArray(0);
-
 	/* camera (constant) */
 	mat4 view;
 	glm_lookat((vec3){0.0f, 0.0f, 3.5f},   /* eye    */
@@ -256,16 +159,13 @@ int main(void) {
 		glUniformMatrix4fv(loc_view,  1, GL_FALSE, (const float *)view);
 		glUniformMatrix4fv(loc_proj,  1, GL_FALSE, (const float *)proj);
 
-		glBindVertexArray(vao);
-		glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_INT, 0);
+		mesh_draw(&cube);
 
 		glfwSwapBuffers(window);
 		glfwPollEvents();
 	}
 
-	glDeleteVertexArrays(1, &vao);
-	glDeleteBuffers(1, &vbo);
-	glDeleteBuffers(1, &ebo);
+	mesh_destroy(&cube);
 	glDeleteProgram(program);
 
 	glfwDestroyWindow(window);
