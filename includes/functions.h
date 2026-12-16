@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <limits.h>
 
 #include <GL/glew.h>
@@ -29,6 +30,24 @@ Mesh                shape_create_cube(void);
 
 void                mesh_draw(const Mesh *mesh);
 void                mesh_destroy(Mesh *mesh);
+
+/* A drawable piece of a model: one mesh plus the node transform baked in at load time
+ * (column-major 4x4, same layout as cglm's mat4; use glm_mat4_make to read it). */
+typedef struct {
+	Mesh   mesh;
+	float  transform[16];
+} Primitive;
+
+typedef struct {
+	Primitive *prims;
+	size_t     count;
+} Model;
+
+/* Wraps a single mesh (identity transform) so it draws like any other model. Takes ownership. */
+Model               model_from_mesh(Mesh mesh);
+/* Loads a .glb/.gltf (geometry only, static transforms). Needs a current GL context. */
+int                 model_load_glb(const char *path, Model *out);
+void                model_destroy(Model *model);
 
 /* Writes the directory containing the running executable into out.
  * Returns 1 on success, 0 on failure. (Linux only) */
@@ -57,7 +76,7 @@ typedef struct {
 } Camera;
 
 typedef struct {
-	Mesh  mesh;
+	Model model;
 	size_t shader;      /* index into Scene.shaders */
 	/* config (from XML) */
 	vec3  position;

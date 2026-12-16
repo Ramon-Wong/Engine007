@@ -201,6 +201,44 @@ static size_t parse_object_shader(xmlNode *node, const Scene *scene) {
 }
 
 
+/* Builds the model for an <object> from its type: "cube" or "gltf" (needs src="...").
+ * Returns 1 on success; on failure warns and returns 0 with *out left empty. */
+static int parse_object_model(xmlNode *node, Model *out) {
+	*out = (Model){0};
+
+	char type[32];
+	if (!attr_string(node, "type", type, sizeof(type))) {
+		fprintf(stderr, "scene: <object> has no type, skipping\n");
+		return 0;
+	}
+
+	if (strcmp(type, "cube") == 0) {
+		*out = model_from_mesh(shape_create_cube());
+		return out->count > 0;
+	}
+
+	if (strcmp(type, "gltf") == 0) {
+		char rel[PATH_MAX], path[PATH_MAX];
+		if (!attr_string(node, "src", rel, sizeof(rel))) {
+			fprintf(stderr, "scene: gltf object needs a src attribute, skipping\n");
+			return 0;
+		}
+		if (!asset_path(rel, path, sizeof(path))) {
+			fprintf(stderr, "scene: failed to resolve path \"%s\", skipping\n", rel);
+			return 0;
+		}
+		if (!model_load_glb(path, out)) {
+			fprintf(stderr, "scene: could not load model \"%s\", skipping\n", rel);
+			return 0;
+		}
+		return 1;
+	}
+
+	fprintf(stderr, "scene: unknown object type \"%s\", skipping\n", type);
+	return 0;
+}
+
+
 int scene_load(const char *path, Scene *scene) {
 	LIBXML_TEST_VERSION
 
@@ -251,23 +289,15 @@ int scene_load(const char *path, Scene *scene) {
 		if (!is_element(n, "object"))
 			continue;
 
-		xmlChar *type = xmlGetProp(n, (const xmlChar *)"type");
-		if (!type || strcmp((const char *)type, "cube") != 0) {
-			fprintf(stderr, "scene: unknown object type \"%s\", skipping\n",
-			        type ? (const char *)type : "(missing)");
-			xmlFree(type);
-			continue;
-		}
-		xmlFree(type);
-
 		SceneObject *obj = &scene->objects[scene->object_count];
 		object_defaults(obj);
+		if (!parse_object_model(n, &obj->model))
+			continue;
 		obj->shader = parse_object_shader(n, scene);
 		child_vec3(n, "position", obj->position);
 		child_vec3(n, "scale",    obj->scale);
 		child_vec3(n, "spin",     obj->spin_rate);   /* deg/sec */
 
-		obj->mesh = shape_create_cube();
 		scene->object_count++;
 	}
 
@@ -281,7 +311,7 @@ int scene_load(const char *path, Scene *scene) {
 
 void scene_destroy(Scene *scene) {
 	for (size_t i = 0; i < scene->object_count; i++)
-		mesh_destroy(&scene->objects[i].mesh);
+		model_destroy(&scene->objects[i].model);
 	free(scene->objects);
 
 	for (size_t i = 0; i < scene->shader_count; i++)
@@ -327,10 +357,17 @@ void scene_draw(Scene *scene, float aspect) {
 			bound = o->shader;
 		}
 
-		mat4 model;
-		object_model(o, model);
-		glUniformMatrix4fv(sh->loc_model, 1, GL_FALSE, (const float *)model);
-		mesh_draw(&o->mesh);
+		mat4 object_matrix;
+		object_model(o, object_matrix);
+
+		/* final model matrix = object transform (from XML) * the primitive's baked node transform */
+		for (size_t p = 0; p < o->model.count; p++) {
+			mat4 local, world;
+			glm_mat4_make(o->model.prims[p].transform, local);
+			glm_mat4_mul(object_matrix, local, world);
+			glUniformMatrix4fv(sh->loc_model, 1, GL_FALSE, (const float *)world);
+			mesh_draw(&o->model.prims[p].mesh);
+		}
 	}
 }
 
